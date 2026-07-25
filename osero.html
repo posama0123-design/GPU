@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Reversi - Windows 1.0 Style</title>
+  <style>
+    /* Windows 1.0 風のデザインシステム */
+    body {
+      background-color: #000000;
+      color: #ffffff;
+      font-family: 'Courier New', Courier, monospace;
+      font-weight: bold;
+      margin: 0;
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    /* ウィンドウ全体のコンテナ */
+    .window {
+      border: 3px solid #0000aa;
+      background-color: #c0c0c0;
+      color: #000000;
+      width: 420px;
+      box-shadow: 5px 5px 0px #555555;
+    }
+
+    /* タイトルバー */
+    .title-bar {
+      background-color: #0000aa;
+      color: #ffffff;
+      padding: 4px 8px;
+      font-size: 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 3px solid #0000aa;
+    }
+
+    /* メニュー・コントロールエリア */
+    .menu-bar {
+      border-bottom: 2px solid #000000;
+      padding: 6px;
+      background-color: #ffffff;
+      display: flex;
+      gap: 10px;
+      font-size: 12px;
+    }
+
+    .lobby-panel, .info-panel {
+      padding: 10px;
+      background-color: #ffffff;
+      border-bottom: 2px solid #000000;
+      font-size: 13px;
+    }
+
+    input, button {
+      font-family: 'Courier New', Courier, monospace;
+      font-weight: bold;
+      border: 2px solid #000000;
+      padding: 4px 8px;
+      background-color: #ffffff;
+      cursor: pointer;
+    }
+    button:active {
+      background-color: #0000aa;
+      color: #ffffff;
+    }
+
+    /* リバーシ盤面 (Windows 1.0 Reversiは鮮やかな緑ベース) */
+    .board {
+      display: grid;
+      grid-template-columns: repeat(8, 1fr);
+      grid-template-rows: repeat(8, 1fr);
+      background-color: #000000;
+      gap: 2px;
+      padding: 2px;
+      width: 400px;
+      height: 400px;
+      margin: 8px auto;
+    }
+
+    .cell {
+      background-color: #00aa00; /* Windows 1.0 鮮緑 */
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      cursor: pointer;
+    }
+
+    /* コマの表現 (初期のグラフィック風にシンプルに) */
+    .disc {
+      width: 80%;
+      height: 80%;
+      border-radius: 50%;
+      border: 2px solid #000000;
+      box-sizing: border-box;
+    }
+
+    /* プレイヤー1: 赤 / プレイヤー2: 青 (または白黒ですが、当時のカラー画面風に) */
+    .disc.player1 {
+      background-color: #ff5555;
+    }
+    .disc.player2 {
+      background-color: #5555ff;
+    }
+
+    /* ステータスバー */
+    .status-bar {
+      background-color: #c0c0c0;
+      border-top: 2px solid #000000;
+      padding: 4px;
+      font-size: 12px;
+    }
+
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+
+<div class="window">
+  <div class="title-bar">
+    <span>Reversi.exe</span>
+    <span>[-] [X]</span>
+  </div>
+
+  <!-- ロビー画面（部屋作成・参加） -->
+  <div id="lobby" class="lobby-panel">
+    <input type="text" id="room-input" placeholder="ROOM ID" style="width: 120px;">
+    <button id="btn-create">CREATE</button>
+    <button id="btn-join">JOIN</button>
+  </div>
+
+  <!-- ゲーム情報表示 -->
+  <div id="game-info" class="info-panel hidden">
+    <div>ROOM: <span id="display-room">-</span> | YOU: <span id="display-role">-</span></div>
+    <div style="margin-top: 5px;" id="turn-message">WAITING FOR PLAYER...</div>
+  </div>
+
+  <!-- 盤面 -->
+  <div id="board" class="board"></div>
+
+  <!-- ステータス表示 -->
+  <div class="status-bar">
+    Score - <span style="color:#ff5555;">RED</span>: <span id="score-p1">2</span> | <span style="color:#5555ff;">BLUE</span>: <span id="score-p2">2</span>
+  </div>
+</div>
+
+<!-- Firebase SDK とゲームロジック -->
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
+  import { getDatabase, ref, set, onValue, update } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
+
+  // 提供されたFirebase設定
+  const firebaseConfig = {
+    apiKey: "AIzaSyCovozmyKpMJ2AuIrnStI6x-6kuSldnjEw",
+    authDomain: "my-videoservice.firebaseapp.com",
+    databaseURL: "https://my-videoservice-default-rtdb.firebaseio.com",
+    projectId: "my-videoservice",
+    storageBucket: "my-videoservice.firebasestorage.app",
+    messagingSenderId: "870733009909",
+    appId: "1:870733009909:web:1b88c07a40c2aa43b606bc",
+    measurementId: "G-2K832NBZK5"
+  };
+
+  const app = initializeApp(firebaseConfig);
+  const db = getDatabase(app);
+
+  // ゲーム用グローバル変数
+  let roomId = "";
+  let myRole = null; // 1 = Red(P1), 2 = Blue(P2), null = 観戦・未参加
+  let gameState = {
+    board: Array(64).fill(0),
+    turn: 1,
+    p1Joined: false,
+    p2Joined: false,
+    gameOver: false
+  };
+
+  // DOM要素
+  const boardEl = document.getElementById("board");
+  const roomInput = document.getElementById("room-input");
+  const btnCreate = document.getElementById("btn-create");
+  const btnJoin = document.getElementById("btn-join");
+  const lobbyEl = document.getElementById("lobby");
+  const gameInfoEl = document.getElementById("game-info");
+  const displayRoom = document.getElementById("display-room");
+  const displayRole = document.getElementById("display-role");
+  const turnMessage = document.getElementById("turn-message");
+  const scoreP1El = document.getElementById("score-p1");
+  const scoreP2El = document.getElementById("score-p2");
+
+  // 初期盤面セットアップ (リバーシの標準中央配置)
+  function getInitialBoard() {
+    const b = Array(64).fill(0);
+    b[27] = 2; b[28] = 1;
+    b[35] = 1; b[36] = 2;
+    return b;
+  }
+
+  // 8方向の定義
+  const directions = [
+    [-1,-1], [-1,0], [-1,1],
+    [ 0,-1],         [ 0,1],
+    [ 1,-1], [ 1,0], [ 1,1]
+  ];
+
+  // 挟めるコマがあるか検証・取得する関数
+  function getFlippedDiscs(board, index, player) {
+    if (board[index] !== 0) return [];
+    const r = Math.floor(index / 8);
+    const c = index % 8;
+    const opponent = player === 1 ? 2 : 1;
+    let totalFlipped = [];
+
+    for (const [dr, dc] of directions) {
+      let currentR = r + dr;
+      let currentC = c + dc;
+      let path = [];
+
+      while (currentR >= 0 && currentR < 8 && currentC >= 0 && currentC < 8) {
+        const currIdx = currentR * 8 + currentC;
+        if (board[currIdx] === opponent) {
+          path.push(currIdx);
+        } else if (board[currIdx] === player) {
+          if (path.length > 0) totalFlipped = totalFlipped.concat(path);
+          break;
+        } else {
+          break;
+        }
+        currentR += dr;
+        currentC += dc;
+      }
+    }
+    return totalFlipped;
+  }
+
+  // パスが必要か判定（どこにも置ける場所がない場合）
+  function hasValidMove(board, player) {
+    for (let i = 0; i < 64; i++) {
+      if (getFlippedDiscs(board, i, player).length > 0) return true;
+    }
+    return false;
+  }
+
+  // 部屋の作成
+  btnCreate.addEventListener("click", () => {
+    const id = roomInput.value.trim();
+    if (!id) return alert("ROOM IDを入力してください");
+    roomId = id;
+    myRole = 1; // 作成者が先手 (Red)
+
+    const initialData = {
+      board: getInitialBoard(),
+      turn: 1,
+      p1Joined: true,
+      p2Joined: false,
+      gameOver: false
+    };
+
+    set(ref(db, 'reversi/rooms/' + roomId), initialData).then(() => {
+      initGameUI();
+      listenToRoom();
+    });
+  });
+
+  // 部屋への参加
+  btnJoin.addEventListener("click", () => {
+    const id = roomInput.value.trim();
+    if (!id) return alert("ROOM IDを入力してください");
+    roomId = id;
+
+    // 一度部屋の状態を確認してPlayer2として入る
+    onValue(ref(db, 'reversi/rooms/' + roomId), (snapshot) => {
+      const data = snapshot.val();
+      if (!data) {
+        alert("部屋が存在しません");
+        return;
+      }
+      if (myRole === null) {
+        if (!data.p2Joined) {
+          myRole = 2; // 参加者が後手 (Blue)
+          update(ref(db, 'reversi/rooms/' + roomId), { p2Joined: true });
+        } else {
+          myRole = 0; // 満員なら観戦
+        }
+        initGameUI();
+        listenToRoom();
+      }
+    }, { onlyOnce: true });
+  });
+
+  function initGameUI() {
+    lobbyEl.classList.add("hidden");
+    gameInfoEl.classList.remove("hidden");
+    displayRoom.textContent = roomId;
+    displayRole.textContent = myRole === 1 ? "RED (P1)" : myRole === 2 ? "BLUE (P2)" : "SPECTATOR";
+    if(myRole === 1) displayRole.style.color = "#ff5555";
+    if(myRole === 2) displayRole.style.color = "#5555ff";
+  }
+
+  // データベースの同期リスナー
+  function listenToRoom() {
+    onValue(ref(db, 'reversi/rooms/' + roomId), (snapshot) => {
+      const data = snapshot.val();
+      if (!data) return;
+      gameState = data;
+      renderBoard();
+      updateStatus();
+    });
+  }
+
+  // 盤面の描画
+  function renderBoard() {
+    boardEl.innerHTML = "";
+    let p1Count = 0;
+    let p2Count = 0;
+
+    gameState.board.forEach((value, index) => {
+      const cell = document.createElement("div");
+      cell.classList.add("cell");
+      
+      if (value !== 0) {
+        const disc = document.createElement("div");
+        disc.classList.add("disc", value === 1 ? "player1" : "player2");
+        cell.appendChild(disc);
+        if (value === 1) p1Count++;
+        if (value === 2) p2Count++;
+      }
+
+      // マスクリック時のアクション
+      cell.addEventListener("click", () => handleCellClick(index));
+      boardEl.appendChild(cell);
+    });
+
+    scoreP1El.textContent = p1Count;
+    scoreP2El.textContent = p2Count;
+  }
+
+  // ステータスメッセージの更新
+  function updateStatus() {
+    if (!gameState.p1Joined || !gameState.p2Joined) {
+      turnMessage.textContent = "WAITING FOR OPPONENT...";
+      return;
+    }
+
+    if (gameState.gameOver) {
+      const p1 = parseInt(scoreP1El.textContent);
+      const p2 = parseInt(scoreP2El.textContent);
+      if (p1 > p2) turnMessage.textContent = "GAME OVER - RED WINS!";
+      else if (p2 > p1) turnMessage.textContent = "GAME OVER - BLUE WINS!";
+      else turnMessage.textContent = "GAME OVER - DRAW!";
+      return;
+    }
+
+    if (gameState.turn === myRole) {
+      turnMessage.textContent = "YOUR TURN!";
+    } else {
+      turnMessage.textContent = gameState.turn === 1 ? "RED'S TURN..." : "BLUE'S TURN...";
+    }
+  }
+
+  // コマを置いた時の処理
+  function handleCellClick(index) {
+    // 自分のターンかつ、部屋に2人揃っているかチェック
+    if (gameState.turn !== myRole) return;
+    if (!gameState.p1Joined || !gameState.p2Joined || gameState.gameOver) return;
+
+    const flipped = getFlippedDiscs(gameState.board, index, myRole);
+    if (flipped.length === 0) return; // 有効な手ではない
+
+    // 盤面更新のシミュレーション
+    const newBoard = [...gameState.board];
+    newBoard[index] = myRole;
+    flipped.forEach(idx => newBoard[idx] = myRole);
+
+    // 次の手番の決定とパス判定
+    let nextTurn = myRole === 1 ? 2 : 1;
+    let isGameOver = false;
+
+    if (!hasValidMove(newBoard, nextTurn)) {
+      // 次のプレイヤーが打てない場合、パスして戻す
+      nextTurn = myRole;
+      if (!hasValidMove(newBoard, nextTurn)) {
+        // 両者打てないならゲーム終了
+        isGameOver = true;
+      }
+    }
+
+    // Firebaseへ状態を送信
+    update(ref(db, 'reversi/rooms/' + roomId), {
+      board: newBoard,
+      turn: nextTurn,
+      gameOver: isGameOver
+    });
+  }
+</script>
+
+</body>
+</html>
