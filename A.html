@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GPU RGB LED Matrix Camera - Custom Color Adjustment</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+        body, html {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #000;
+            font-family: 'Courier New', Courier, monospace;
+        }
+        canvas {
+            display: block;
+            width: 100vw;
+            height: 100vh;
+            object-fit: contain;
+            transition: filter 0.3s ease;
+        }
+        #status {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: #ffffff;
+            font-size: 14px;
+            line-height: 1.6;
+            background: rgba(0, 0, 0, 0.85);
+            padding: 15px;
+            border: 1px solid #ffffff;
+            border-radius: 4px;
+            z-index: 10;
+            transition: opacity 0.2s ease, transform 0.2s ease;
+        }
+        .hidden {
+            opacity: 0;
+            transform: translateY(-10px);
+            pointer-events: none; /* 非表示の時はクリック不可に */
+        }
+        video {
+            display: none;
+        }
+        .highlight {
+            font-weight: bold;
+        }
+        /* スライダーUIのスタイル */
+        .control-group {
+            margin-top: 10px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            pointer-events: auto; /* パネルが非表示でない時は操作可能に */
+        }
+        .control-group label {
+            width: 110px;
+            font-size: 12px;
+        }
+        .control-group input[type="range"] {
+            flex: 1;
+            cursor: pointer;
+        }
+        .val-disp {
+            width: 40px;
+            text-align: right;
+            font-weight: bold;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="status">
+        RTX-OPTIMIZED RGB LED CAMERA v12.0 (Color Correction)<br>
+        CURRENT RESOLUTION: <span id="resDisplay" class="highlight">1920 x 1080</span><br>
+        --------------------------------<br>
+        [COLOR FILTERS] PRESS 1 - 2:<br>
+        <span>1 : PURE MONO (完全白黒)</span><br>
+        <span style="color:#33ff33;">2 : NEON RGB FULL COLOR (フルカラー)</span><br>
+        --------------------------------<br>
+        [LIMITED COLORS] PRESS 7 - 9:<br>
+        <span style="color:#00ffff;">7 : 16 COLORS MODE (レトロPC風)</span><br>
+        <span style="color:#ffff00;">8 : 8 COLORS MODE (純粋原色)</span><br>
+        <span style="color:#ff3333;">9 : 4 COLORS MODE (ゲームボーイ風サイバー)</span><br>
+        --------------------------------<br>
+        [RESOLUTION SELECTION] PRESS 3 - 5:<br>
+        <span>3 : 1920 x 1080 (FHD) / 4 : 1280 x 720 / 5 : 1600 x 900</span><br>
+        --------------------------------<br>
+        [SPECIAL FUN MODE] PRESS 6:<br>
+        <span style="color:#ff33ff; font-weight:bold;">6 : ANALOG DISCO GLITCH (クソ見づらい)</span><br>
+        --------------------------------<br>
+        [SYSTEM KEYS]:<br>
+        <span>H : TOGGLE UI PANEL / L : TOGGLE FLIP (MIRROR: <span id="mirrorState">ON</span>)</span><br>
+        --------------------------------<br>
+        [LIVE COLOR CORRECTION]:<br>
+        <div class="control-group">
+            <label for="brightnessSlider">BRIGHTNESS:</label>
+            <input type="range" id="brightnessSlider" min="-100" max="100" value="0">
+            <span id="brightnessVal" class="val-disp">0</span>
+        </div>
+        <div class="control-group">
+            <label for="contrastSlider">CONTRAST:</label>
+            <input type="range" id="contrastSlider" min="-100" max="100" value="0">
+            <span id="contrastVal" class="val-disp">0</span>
+        </div>
+        --------------------------------<br>
+        CURRENT MODE: <span id="currentMode" class="highlight">2</span>
+    </div>
+
+    <video id="webcam" autoplay playsinline></video>
+    <canvas id="ledCanvas"></canvas>
+
+    <script>
+        let canvas, ctx, video, statusBox;
+        let brightnessSlider, contrastSlider, brightnessVal, contrastVal;
+        
+        let WIDTH = 1920;
+        let HEIGHT = 1080;
+        let imgData, data;
+        let videoCanvas = document.createElement('canvas');
+        let vCtx = videoCanvas.getContext('2d');
+
+        let currentMode = 2; 
+        let isUiVisible = true;
+        let isMirrored = true;
+
+        // 色調補正パラメータ（デフォルト0）
+        let customBrightness = 0;
+        let customContrast = 0;
+
+        const themeSettings = {
+            1: { glow: 'rgba(255, 255, 255, 0.4)', themeColor: '#ffffff' },
+            2: { glow: 'rgba(0, 255, 100, 0.5)',  themeColor: '#33ff33' },
+            6: { glow: 'rgba(255, 0, 255, 0.7)',  themeColor: '#ff00ff' },
+            7: { glow: 'rgba(0, 255, 255, 0.5)',  themeColor: '#00ffff' },
+            8: { glow: 'rgba(255, 255, 0, 0.5)',  themeColor: '#ffff00' },
+            9: { glow: 'rgba(255, 50, 50, 0.6)',  themeColor: '#ff3333' }
+        };
+
+        function setResolution(w, h) {
+            WIDTH = w;
+            HEIGHT = h;
+            canvas.width = WIDTH;
+            canvas.height = HEIGHT;
+            videoCanvas.width = WIDTH;
+            videoCanvas.height = HEIGHT;
+            
+            imgData = ctx.createImageData(WIDTH, HEIGHT);
+            data = imgData.data;
+            
+            updateUI();
+        }
+
+        function updateUI() {
+            let modeText = currentMode;
+            if (currentMode === 6) modeText = "6 (GLITCH)";
+            if (currentMode === 7) modeText = "7 (16色)";
+            if (currentMode === 8) modeText = "8 (8色)";
+            if (currentMode === 9) modeText = "9 (4色)";
+
+            document.getElementById('currentMode').innerText = modeText;
+            document.getElementById('mirrorState').innerText = isMirrored ? 'ON' : 'OFF';
+            document.getElementById('resDisplay').innerText = `${WIDTH} x ${HEIGHT}`;
+            
+            if (isUiVisible) {
+                statusBox.classList.remove('hidden');
+            } else {
+                statusBox.classList.add('hidden');
+            }
+
+            const setting = themeSettings[currentMode] || themeSettings[2];
+            canvas.style.filter = `drop-shadow(0 0 20px ${setting.glow})`;
+            statusBox.style.borderColor = setting.themeColor;
+        }
+
+        // 保存されたパラメータの読み込み
+        function loadSettings() {
+            const savedBrightness = localStorage.getItem('led_camera_brightness');
+            const savedContrast = localStorage.getItem('led_camera_contrast');
+
+            if (savedBrightness !== null) {
+                customBrightness = parseInt(savedBrightness);
+                brightnessSlider.value = customBrightness;
+                brightnessVal.innerText = customBrightness;
+            }
+            if (savedContrast !== null) {
+                customContrast = parseInt(savedContrast);
+                contrastSlider.value = customContrast;
+                contrastVal.innerText = customContrast;
+            }
+        }
+
+        window.addEventListener('keydown', (e) => {
+            const key = e.key.toLowerCase();
+            
+            if (e.key === '1') { currentMode = 1; updateUI(); }
+            if (e.key === '2') { currentMode = 2; updateUI(); }
+            if (e.key === '3') { setResolution(1920, 1080); }
+            if (e.key === '4') { setResolution(1280, 720); }
+            if (e.key === '5') { setResolution(1600, 900); }
+            if (e.key === '6') { currentMode = 6; updateUI(); }
+            if (e.key === '7') { currentMode = 7; updateUI(); }
+            if (e.key === '8') { currentMode = 8; updateUI(); }
+            if (e.key === '9') { currentMode = 9; updateUI(); }
+            
+            if (key === 'h') { isUiVisible = !isUiVisible; updateUI(); }
+            if (key === 'l') { isMirrored = !isMirrored; updateUI(); }
+        });
+
+        async function initCamera() {
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({
+                    video: { width: 1920, height: 1080 },
+                    audio: false
+                });
+                video.srcObject = stream;
+                
+                setResolution(1920, 1080);
+                animate();
+            } catch (err) {
+                console.error("Camera Init Error:", err);
+                alert("カメラの取得に失敗しました。ページ上の許可設定やデバイス接続を確認してください。");
+            }
+        }
+
+        function animate() {
+            vCtx.save();
+            if (isMirrored) {
+                vCtx.translate(WIDTH, 0);
+                vCtx.scale(-1, 1);
+            }
+            vCtx.drawImage(video, 0, 0, WIDTH, HEIGHT);
+            vCtx.restore();
+
+            const camData = vCtx.getImageData(0, 0, WIDTH, HEIGHT).data;
+            const time = Date.now() * 0.005;
+
+            // コントラスト計算用係数算出
+            // factor = (259 * (C + 255)) / (255 * (259 - C))
+            const cInput = (customContrast / 100) * 255; // -255 から 255 にマッピング
+            const contrastFactor = (259 * (cInput + 255)) / (255 * (259 - cInput));
+
+            for (let y = 0; y < HEIGHT; y++) {
+                const isGridY = (y % 3 === 0);
+                const yOffset = y * WIDTH;
+
+                for (let x = 0; x < WIDTH; x++) {
+                    const index = (yOffset + x) * 4;
+                    const isGridX = (x % 3 === 0);
+
+                    if (isGridX || isGridY) {
+                        data[index]     = 0;
+                        data[index + 1] = 0;
+                        data[index + 2] = 0;
+                        data[index + 3] = 255;
+                        continue;
+                    }
+
+                    const isEdge = (x % 3 === 2 || y % 3 === 2);
+                    let r, g, b;
+
+                    if (currentMode === 6) {
+                        const shiftR = Math.floor(Math.sin(y * 0.05 + time) * 12);
+                        const shiftG = Math.floor(Math.cos(x * 0.05 + time) * 12);
+                        const idxR = ((yOffset + Math.max(0, Math.min(WIDTH - 1, x + shiftR))) * 4);
+                        const idxG = ((yOffset + Math.max(0, Math.min(WIDTH - 1, x + shiftG))) * 4);
+                        
+                        r = 255 - camData[idxR];
+                        g = camData[idxG + 1] * 1.5;
+                        b = (camData[index + 2] + Math.sin(x * 0.1) * 255);
+                    } else {
+                        // 1. 素のRGBデータを取得（固定制限処理・黒つぶれ処理の完全廃止）
+                        let origR = camData[index];
+                        let origG = camData[index + 1];
+                        let origB = camData[index + 2];
+
+                        // 2. 明るさ（Brightness）調整を適用 (-100〜+100のリアルタイム値を加算/減算)
+                        // スライダーの1ステップあたり約1.5階調変化
+                        let bOffset = customBrightness * 1.5;
+                        origR += bOffset;
+                        origG += bOffset;
+                        origB += bOffset;
+
+                        // 3. コントラスト（Contrast）調整を適用
+                        r = contrastFactor * (origR - 128) + 128;
+                        g = contrastFactor * (origG - 128) + 128;
+                        b = contrastFactor * (origB - 128) + 128;
+
+                        const brightness = 0.299 * r + 0.587 * g + 0.114 * b;
+
+                        // 各モードごとのマッピング処理
+                        if (currentMode === 1) {
+                            r = g = b = brightness;
+                        } else if (currentMode === 7) {
+                            r = Math.round(Math.max(0, Math.min(255, r)) / 85) * 85;
+                            g = Math.round(maxG = Math.max(0, Math.min(255, g)) / 85) * 85;
+                            b = Math.round(maxB = Math.max(0, Math.min(255, b)) / 85) * 85;
+                        } else if (currentMode === 8) {
+                            r = r > 128 ? 255 : 0;
+                            g = g > 128 ? 255 : 0;
+                            b = b > 128 ? 255 : 0;
+                        } else if (currentMode === 9) {
+                            if (brightness < 64) { r = 15; g = 20; b = 40; }
+                            else if (brightness < 128) { r = 180; g = 30; b = 30; }
+                            else if (brightness < 192) { r = 0; g = 180; b = 150; }
+                            else { r = 240; g = 255; b = 100; }
+                        }
+                    }
+
+                    if (isEdge) {
+                        const edgeFactor = currentMode === 6 ? 0.7 : 0.4;
+                        r *= edgeFactor;
+                        g *= edgeFactor;
+                        b *= edgeFactor;
+                    }
+
+                    data[index]     = Math.max(0, Math.min(255, r));
+                    data[index + 1] = Math.max(0, Math.min(255, g));
+                    data[index + 2] = Math.max(0, Math.min(255, b));
+                    data[index + 3] = 255;
+                }
+            }
+
+            ctx.putImageData(imgData, 0, 0);
+            requestAnimationFrame(animate);
+        }
+
+        window.onload = () => {
+            canvas = document.getElementById('ledCanvas');
+            ctx = canvas.getContext('2d');
+            video = document.getElementById('webcam');
+            statusBox = document.getElementById('status');
+
+            // スライダー要素の紐付け
+            brightnessSlider = document.getElementById('brightnessSlider');
+            contrastSlider = document.getElementById('contrastSlider');
+            brightnessVal = document.getElementById('brightnessVal');
+            contrastVal = document.getElementById('contrastVal');
+
+            // 保存データがあれば読み込み
+            loadSettings();
+
+            // イベントリスナーの追加（変更時にリアルタイム反映＆ローカルストレージに保存）
+            brightnessSlider.addEventListener('input', (e) => {
+                customBrightness = parseInt(e.target.value);
+                brightnessVal.innerText = customBrightness;
+                localStorage.setItem('led_camera_brightness', customBrightness);
+            });
+
+            contrastSlider.addEventListener('input', (e) => {
+                customContrast = parseInt(e.target.value);
+                contrastVal.innerText = customContrast;
+                localStorage.setItem('led_camera_contrast', customContrast);
+            });
+            
+            initCamera();
+        };
+    </script>
+</body>
+</html>
